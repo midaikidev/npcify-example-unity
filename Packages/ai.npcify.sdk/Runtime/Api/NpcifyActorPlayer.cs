@@ -121,6 +121,8 @@ namespace Npcify.Sdk.Api
                     if (clock.Overdue) throw busy ?? new NpcifyLineException(0, failure);
                 }
                 var submitted = false;
+                // The line ends with the cause of its last try: a busy turn only if the last try was one.
+                busy = null;
                 try
                 {
                     using (var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
