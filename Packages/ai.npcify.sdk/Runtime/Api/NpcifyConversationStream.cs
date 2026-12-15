@@ -9,93 +9,6 @@ using Npcify.Sdk.Protocol;
 
 namespace Npcify.Sdk.Api
 {
-    /// <summary>One complete WebSocket message.</summary>
-    public sealed class NpcifySocketMessage
-    {
-        public bool IsBinary;
-        public string Text;
-        public byte[] Data;
-    }
-
-    /// <summary>The WebSocket under <see cref="NpcifyConversationStream"/>; tests replace it.</summary>
-    public interface INpcifySocketTransport : IDisposable
-    {
-        Task ConnectAsync(Uri uri, CancellationToken cancellationToken);
-
-        Task SendTextAsync(string text, CancellationToken cancellationToken);
-
-        /// <summary>One binary message: the attachment of a binary Socket.IO event.</summary>
-        Task SendBinaryAsync(byte[] data, CancellationToken cancellationToken);
-
-        /// <summary>One complete message, or null when the connection closed.</summary>
-        Task<NpcifySocketMessage> ReceiveAsync(CancellationToken cancellationToken);
-
-        void Abort();
-    }
-
-    /// <summary>The default transport: <see cref="ClientWebSocket"/> (not available on WebGL).</summary>
-    public sealed class NpcifyClientWebSocketTransport : INpcifySocketTransport
-    {
-        private const int MaxMessageBytes = 16 * 1024 * 1024;
-        private readonly ClientWebSocket _socket = new ClientWebSocket();
-        private readonly byte[] _buffer = new byte[64 * 1024];
-
-        public Task ConnectAsync(Uri uri, CancellationToken cancellationToken)
-        {
-            _socket.Options.KeepAliveInterval = TimeSpan.Zero;
-            return _socket.ConnectAsync(uri, cancellationToken);
-        }
-
-        public Task SendTextAsync(string text, CancellationToken cancellationToken)
-        {
-            var bytes = System.Text.Encoding.UTF8.GetBytes(text);
-            return _socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, cancellationToken);
-        }
-
-        public Task SendBinaryAsync(byte[] data, CancellationToken cancellationToken)
-        {
-            return _socket.SendAsync(new ArraySegment<byte>(data), WebSocketMessageType.Binary, true, cancellationToken);
-        }
-
-        public async Task<NpcifySocketMessage> ReceiveAsync(CancellationToken cancellationToken)
-        {
-            using (var stream = new MemoryStream())
-            {
-                while (true)
-                {
-                    var result = await _socket.ReceiveAsync(new ArraySegment<byte>(_buffer), cancellationToken).ConfigureAwait(false);
-                    if (result.MessageType == WebSocketMessageType.Close)
-                    {
-                        return null;
-                    }
-                    stream.Write(_buffer, 0, result.Count);
-                    if (stream.Length > MaxMessageBytes)
-                    {
-                        throw new InvalidDataException("The conversation stream sent a message that is too large.");
-                    }
-                    if (!result.EndOfMessage)
-                    {
-                        continue;
-                    }
-                    var data = stream.ToArray();
-                    return result.MessageType == WebSocketMessageType.Binary
-                        ? new NpcifySocketMessage { IsBinary = true, Data = data }
-                        : new NpcifySocketMessage { Text = System.Text.Encoding.UTF8.GetString(data) };
-                }
-            }
-        }
-
-        public void Abort()
-        {
-            _socket.Abort();
-        }
-
-        public void Dispose()
-        {
-            _socket.Dispose();
-        }
-    }
-
     /// <summary>
     /// The conversation stream of the server (<c>conversations:stream</c> over Socket.IO): the
     /// SDK joins the room of its conversation before a turn, so that the streamed reply and the
@@ -119,6 +32,8 @@ namespace Npcify.Sdk.Api
             public long LastReceivedTicks = DateTime.UtcNow.Ticks;
             public long PingTimeoutMs = 45_000;
             public bool Closed;
+            public NpcifyActorPlayer Player;
+            public string BinaryHeader;
             public string BinaryEvent;
             public int BinaryExpected;
             public readonly List<byte[]> BinaryParts = new List<byte[]>();
@@ -136,12 +51,18 @@ namespace Npcify.Sdk.Api
         // The server refused this conversation (for example a rotated key): no retry for it.
         private string _refusedConversationId;
         private bool _disposed;
+        private int _generation;
+        internal int Generation => Volatile.Read(ref _generation);
         private bool _reconnecting;
 
         public NpcifyConversationStream(NpcifyOptions options, Func<INpcifySocketTransport> transportFactory = null)
         {
             _options = options ?? throw new ArgumentNullException(nameof(options));
+#if UNITY_WEBGL && !UNITY_EDITOR
+            _transportFactory = transportFactory ?? (() => new NpcifyBrowserSocket());
+#else
             _transportFactory = transportFactory ?? (() => new NpcifyClientWebSocketTransport());
+#endif
         }
 
         /// <summary>A stream event of the joined conversation: its ID and the decoded event map.</summary>
@@ -210,7 +131,7 @@ namespace Npcify.Sdk.Api
 
         /// <summary>
         /// Joins the room of a conversation; connects first when needed. Returns false when the
-        /// connection or the join fails; the turn then plays prepared clips.
+        /// connection or the join fails.
         /// </summary>
         public async Task<bool> JoinAsync(string conversationId, CancellationToken cancellationToken = default)
         {
@@ -225,6 +146,10 @@ namespace Npcify.Sdk.Api
                 if (_disposed || _refusedConversationId == conversationId)
                 {
                     return false;
+                }
+                if (_connection?.Player != null && _desiredConversationId != conversationId)
+                {
+                    Leave();
                 }
                 _desiredConversationId = conversationId;
                 if (_joinedConversationId == conversationId && _connection != null && !_connection.Closed)
@@ -282,7 +207,6 @@ namespace Npcify.Sdk.Api
                 }
                 _failedConversationId = conversationId;
             }
-            // Turns stop waiting for this conversation; the stream tries again in the background.
             ScheduleReconnect(null, true);
         }
 
@@ -306,13 +230,14 @@ namespace Npcify.Sdk.Api
             return true;
         }
 
-        /// <summary>Leaves the current conversation; the connection stays open for the next one.</summary>
+        /// <summary>Leaves the conversation and closes its player session.</summary>
         public void Leave()
         {
             Connection connection;
             string left;
             lock (_gate)
             {
+                ++_generation;
                 left = _joinedConversationId ?? _desiredConversationId;
                 _desiredConversationId = null;
                 _joinedConversationId = null;
@@ -320,6 +245,11 @@ namespace Npcify.Sdk.Api
                 // An explicit leave also allows a refused conversation to try again.
                 _refusedConversationId = null;
                 connection = _connection;
+            }
+            if (connection?.Player != null)
+            {
+                Close(connection);
+                return;
             }
             if (left != null && connection != null && !connection.Closed)
             {
@@ -339,6 +269,7 @@ namespace Npcify.Sdk.Api
                     return;
                 }
                 _disposed = true;
+                ++_generation;
                 _desiredConversationId = null;
                 _joinedConversationId = null;
                 connection = _connection;
@@ -380,8 +311,8 @@ namespace Npcify.Sdk.Api
                 {
                     await connection.Transport.ConnectAsync(BuildUri(_options.BaseUrl), timeout.Token).ConfigureAwait(false);
                 }
-                _ = Task.Run(() => ReceiveLoopAsync(connection));
-                _ = Task.Run(() => WatchdogAsync(connection));
+                _ = ReceiveLoopAsync(connection);
+                _ = WatchdogAsync(connection);
                 var connected = await WithTimeout(connection.Connected.Task, TimeSpan.FromMilliseconds(TimeoutMs), CancellationToken.None).ConfigureAwait(false);
                 if (!connected)
                 {
@@ -404,6 +335,24 @@ namespace Npcify.Sdk.Api
                 Log?.Invoke("The conversation stream could not connect: " + error.Message);
                 Close(connection);
                 return null;
+            }
+        }
+
+        internal async Task<NpcifyActorPlayer> PlayerAsync(string conversationId, int generation, CancellationToken token)
+        {
+            if (generation != Generation || _disposed) throw new NpcifyLineException(410, "ACTOR_SESSION_CLOSED");
+            if (!await JoinAsync(conversationId, token).ConfigureAwait(false))
+            {
+                if (IsRefused(conversationId)) throw new NpcifyLineException(403, "CONVERSATION_ACCESS_DENIED");
+                return null;
+            }
+            lock (_gate)
+            {
+                if (generation != Generation) throw new NpcifyLineException(410, "ACTOR_SESSION_CLOSED");
+                var connection = _connection;
+                if (connection == null || connection.Closed || _joinedConversationId != conversationId) return null;
+                return connection.Player ??= new NpcifyActorPlayer(conversationId, "unity",
+                    (name, json, ct) => RequestAsync(connection, name, json, ct));
             }
         }
 
@@ -544,6 +493,11 @@ namespace Npcify.Sdk.Api
                 case 2:
                 {
                     var eventName = NpcifySocketIo.ReadEventName(packet.Json);
+                    if (eventName != null && eventName.StartsWith("actor:", StringComparison.Ordinal))
+                    {
+                        connection.Player?.Receive(eventName, packet.Json, null);
+                        return true;
+                    }
                     if (eventName == SightObservationEvent)
                     {
                         DispatchSightObservation(packet.Json);
@@ -567,6 +521,7 @@ namespace Npcify.Sdk.Api
                 case 5:
                 case 6:
                     connection.BinaryEvent = packet.SocketType == 5 ? NpcifySocketIo.ReadEventName(packet.Json) : null;
+                    connection.BinaryHeader = packet.Json;
                     connection.BinaryExpected = packet.Attachments;
                     connection.BinaryParts.Clear();
                     if (packet.Attachments == 0)
@@ -599,6 +554,11 @@ namespace Npcify.Sdk.Api
             connection.BinaryEvent = null;
             connection.BinaryExpected = 0;
             connection.BinaryParts.Clear();
+            if (name == "actor:line_result" && parts.Length == 1)
+            {
+                connection.Player?.Receive(name, connection.BinaryHeader, parts[0]);
+                return;
+            }
             if (name != "conversations:stream" || parts.Length != 1)
             {
                 return;
@@ -665,6 +625,7 @@ namespace Npcify.Sdk.Api
                     _joinedConversationId = null;
                 }
             }
+            connection.Player?.Close();
             lock (connection.Acks)
             {
                 pending = new List<TaskCompletionSource<string>>(connection.Acks.Values);
@@ -702,7 +663,7 @@ namespace Npcify.Sdk.Api
                 _reconnecting = true;
                 conversationId = _desiredConversationId;
             }
-            _ = Task.Run(() => ReconnectAsync(conversationId));
+            _ = ReconnectAsync(conversationId);
         }
 
         private async Task ReconnectAsync(string conversationId)

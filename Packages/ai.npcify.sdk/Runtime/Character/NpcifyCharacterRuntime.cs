@@ -479,7 +479,6 @@ namespace Npcify.Sdk.Character
             _sight?.Stop();
             _stream?.Leave();
             _liveMotionPrepared = null;
-            _streamJoinGivenUp = null;
             _activeStagingId = null;
             _conversationId = _bakedConversation != null ? "baked:" + _bakedConversation.Asset.AvatarId : null;
             lock (_playbackGate)

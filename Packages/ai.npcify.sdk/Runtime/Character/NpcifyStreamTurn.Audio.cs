@@ -52,7 +52,7 @@ namespace Npcify.Sdk.Character
             var data = GetBytes(streamEvent, "data");
             if (index != audio.NextIndex || data == null)
             {
-                // A missed chunk: this speech plays the stored audio of the HTTP result.
+                // A missed chunk: this speech plays the stored audio of the line result.
                 BreakAudio(streamId);
                 return;
             }

@@ -209,16 +209,14 @@ namespace Npcify.Sdk.Api
                 return -1;
             }
             var token = "\"" + key + "\"";
-            var index = json.IndexOf(token, StringComparison.Ordinal);
-            if (index < 0)
+            var index = 0;
+            do
             {
-                return -1;
-            }
-            index = SkipSpace(json, index + token.Length);
-            if (index >= json.Length || json[index] != ':')
-            {
-                return -1;
-            }
+                index = json.IndexOf(token, index, StringComparison.Ordinal);
+                if (index < 0) return -1;
+                index = SkipSpace(json, index + token.Length);
+            } while (index < json.Length && json[index] != ':');
+            if (index == json.Length) return -1;
             return SkipSpace(json, index + 1);
         }
 

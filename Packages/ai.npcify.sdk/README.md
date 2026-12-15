@@ -6,7 +6,7 @@ Unity Package Manager (UPM) client for embedding Npcify AI characters into Unity
 
 - **NPCP v1.0 Binary Performance Codec (`NpcifyPerformanceCodec`, `NpcifyMsgPack`)**: Zero-dependency C# implementation of the 24-byte NPCP envelope, IEEE 802.3 CRC-32 validation, bounded GZip decompression, and strict MessagePack wire subset validation.
 - **Offline Baked Conversations (`NpcifyBakedConversation`)**: Load `.npcp` baked conversation assets (`npcify.baked-conversation`) with embedded WAV/PCM audio, cycle/parent/option validation, and instant offline branching (`Start()`, `Select()`, `Reply()`, `Worldline()`).
-- **Live HTTP & NPCP API Client (`NpcifyApiClient`)**: Scoped API key authentication (`Authorization: Bearer` and `X-API-Token`), VRM/VRMA signed URL resolution, conversation creation, and staging generation with `Idempotency-Key` retries on HTTP `409`/`502`/`503`/`504`.
+- **Live conversations** — Since 0.11.0 `NpcifyApiClient` opens conversations with a scoped key. All player lines use the [Actor Protocol](../../docs/actor-protocol.md). WebGL uses the browser WebSocket.
 - **Layered Facial Expression & Viseme Mixer (`NpcifyFacialMixer`, `NpcifyVisemePlayer`)**: Multi-layer blending (`Emotion`, `Viseme`, `Blink`, `Gaze`), exponential smoothing, blinks as people do ([Blinks](#blinks)), coarticulated viseme scheduling, and automatic alias resolution across VRM 1.0 (`aa`, `ih`, `ou`, `ee`, `oh`, `happy`), VRM 0.x (`A`, `I`, `U`, `E`, `O`, `Joy`), and ARKit/Fcl blendshapes.
 - **Unity `MonoBehaviour` Integration (`NpcifyCharacter`)**:
   - Real-time access to `Root`, `Animator`, `SkinnedMeshRenderers`, `Meshes`, `Materials`, and humanoid bones via `GetBone(HumanBodyBones)`.
@@ -17,7 +17,7 @@ Unity Package Manager (UPM) client for embedding Npcify AI characters into Unity
   - Live motion: the generated body motion of each reply on a UniVRM 1.0 model, and `PrepareLiveMotionAsync()`. See [Live motion](#live-motion).
   - Streamed replies: a reply starts to play when the audio of its first block is complete, before the reply is complete. See [Streamed replies](#streamed-replies).
   - Sight: the character sees the game view or a webcam, and its replies use what it sees. See [Sight](#sight).
-  - SDK player memory: `MemoryIdentifier` / `SetMemoryIdentifier(id)` isolates memories per player when **SDK Player Memory** is enabled in **Export → Unity**, or shares the character owner's **Dashboard → Memory** bucket when left empty.
+  - SDK player memory: `MemoryIdentifier` / `SetMemoryIdentifier(id)` isolates memories per player when **SDK Player Memory** is enabled in **Export → Unity**, or shares the character owner's **Dashboard → Memory** bucket when left empty (facts only; earlier chats are remembered only for a non-empty ID). Give each player a stable ID and start a new conversation when the player changes.
 
 ## Installation
 
@@ -35,14 +35,14 @@ Add the Npcify scoped registry and `ai.npcify.sdk` to `Packages/manifest.json`:
     }
   ],
   "dependencies": {
-    "ai.npcify.sdk": "0.10.0"
+    "ai.npcify.sdk": "0.11.0"
   }
 }
 ```
 
 ### Option 2: Download `.tgz` Tarball
 
-Download the latest UPM package tarball from `https://npcify.ai/sdk/unity/latest` (or a specific version from `https://npcify.ai/sdk/unity/app/0.10.0`), then in Unity open **Window > Package Manager > + > Install package from tarball...** and select the downloaded `ai.npcify.sdk-0.10.0.tgz` file.
+Download the latest UPM package tarball from `https://npcify.ai/sdk/unity/latest` (or a specific version from `https://npcify.ai/sdk/unity/app/0.11.0`), then in Unity open **Window > Package Manager > + > Install package from tarball...** and select the downloaded `ai.npcify.sdk-<version>.tgz` file.
 
 ## Quick Start (3D Game Integration)
 
@@ -96,7 +96,7 @@ public sealed class NpcifyGameExample : MonoBehaviour
 ## Speech Audio, Threading and Conversations
 
 - Speech audio arrives as MPEG bytes (baked conversations and streamed replies)
-  or as a signed URL (the HTTP result of a turn). `NpcifyCharacter` loads both
+  or as a signed URL (the Actor result of a turn). `NpcifyCharacter` loads both
   with `UnityWebRequestMultimedia` before the block or the staging starts, so
   audio, visemes and the typewriter text start together. WAV and raw PCM bytes
   still decode in C#.
@@ -116,7 +116,16 @@ public sealed class NpcifyGameExample : MonoBehaviour
 - `OnAnimationRequested(animationId, loop)` reports the animation cues of a
   staging. Play them with your own animation system (for example UniVRM
   `Vrm10AnimationInstance` for the character's VRMA files). An `Animator` with a
-  controller that has a state of that name also plays it.
+  controller that has a state of that name also plays it. `loop` is true for
+  the idle animation and for an animation that was made as a loop; play every
+  other animation once. When you repeat a clip that ends in another pose than
+  it starts, crossfade into the next cycle: a plain repeat jumps.
+- The download URL of the character's idle animation
+  (`GetVrmaDownloadUrlAsync(idleAnimationId)`) gives a copy of the VRMA that
+  loops without a jump: when the clip ends in another pose than it starts (a
+  gesture), its last quarter (at most one second) goes back to its first pose
+  with its first velocity. Play it in a loop as it is. The other animations
+  come as they are.
 
 ## Streamed Replies
 
@@ -125,14 +134,21 @@ Since 0.6.0 a reply plays while the server makes it, as in the Web SDK
 dialogue block plays when its audio is complete; the next blocks follow without
 a gap and without a repeated block.
 
-- **Transport:** the runtime joins the conversation stream (Socket.IO over a
-  WebSocket) when the conversation starts. A turn waits for the join for
-  `Runtime.TurnJoinWaitMilliseconds` (3000) at most.
+- **Actor Protocol** — Join the conversation room and connect a player
+  before sending a line. The result arrives as an NPCP staging on
+  `actor:line_result`. A lost socket or session (`actor:error`, a `stopped`
+  status, the receipt `not_current`) and a busy turn (409, 502 to 504) send the
+  line again with the same UUID and parent staging. The line ends with its
+  result, a refusal (`ACTOR_LINE_TOO_LONG`, `ACTOR_LINE_REFUSED`,
+  `ACTOR_ACCESS_DENIED`), a leave of the conversation (`ACTOR_SESSION_CLOSED`),
+  or the time bounds of the Web SDK: 120 s from the send (`ACTOR_LINE_TIMEOUT`),
+  25 s for a refused connect or a busy turn
+  ([ADR 0018](../../docs/adr/0018-player-session-availability.md)).
 - **Audio:** the speech of a block arrives as MP3 chunks. When the chunks of a
   block are complete, `NpcifyCharacter` decodes them (`Runtime.BlockAudioPreparer`)
   and the block can start. The last block can play while the server still
   aligns its lip-sync: later revisions add to its visemes and text timing. A
-  block whose chunks did not arrive plays the stored audio of the HTTP result.
+  block whose chunks did not arrive plays the stored audio of the Actor result.
 - **Clock:** while the server aligns the last block, its estimated end can come
   before the end of its audio. The block then plays to the end of its decoded
   audio (the length of its MP3 audio, not of the `AudioClip`): the staging
@@ -145,25 +161,25 @@ a gap and without a repeated block.
   staging clock and the live motion frames wait too.
 - **Events:** `OnSpeechStart` fires when the first block plays. `OnSpeechEnd`
   fires once, after the last block and when the reply options are known. The
-  task of `SpeakAsync` or `ReplyAsync` completes with the HTTP result, after the
+  task of `SpeakAsync` or `ReplyAsync` completes with the Actor result, after the
   reply started to play, and gives the same staging object as `OnSpeechStart`
   and `OnSpeechEnd`. The reply can play before the task completes: use
   `OnSpeechStart` to show its text.
-- **Fallback:** without the stream (no join in time, a lost connection, an older
-  server, WebGL) the reply plays after its HTTP result, as before 0.6.0.
-  `StopSpeaking()` stops a streamed reply for good.
+- **Recovery** — After a disconnect, the player rejoins the conversation.
+  A stored reply can play from its final result without any streamed blocks.
+  `StopSpeaking()` stops the current playback.
 - **Failures:** the failed request is the failure of the turn: the task fails
   with its error. An `error` event of the stream only stops the reply earlier;
   the server does not send one for every failure. When the SDK retries the
   request and the server runs the turn again, the new run plays from its start.
   An older reply never plays over a newer one.
 - **Options:** `streamReplies` (Inspector) or `NpcifyOptions.StreamPlayback`
-  turns streaming off. `NpcifyApiClient.TurnTimeout` (120 s) limits a turn
+  disables early playback. All live turns still use Actor Protocol. `NpcifyApiClient.TurnTimeout` (120 s) limits a turn
   request: the server answers after it aligned all the speech of the reply.
   `Runtime.OnStreamLog` reports when the first revision, the first audio and the
   playback of each streamed reply came, and the audio length of a pending block.
 - **Own integrations:** a runtime with a `StagingPreparer` but no
-  `BlockAudioPreparer` plays each reply after its HTTP result, as before. A host
+  `BlockAudioPreparer` plays each reply after its Actor result, as before. A host
   that decodes the audio gives its length with `Runtime.BlockAudioLength`: for
   MP3, the length of the MP3 audio, not of the decoder output (Unity's decoder
   adds samples). The runtime measures WAV and PCM audio itself. Without a length, the clock of a
@@ -255,19 +271,9 @@ clips.
 - **Other rigs:** implement `INpcifyLiveMotionTarget` and set
   `LiveMotionTarget`; `NpcifyLiveMotionRig` maps the frames onto your rig from
   its T-pose positions.
-- **Transport:** the frames come on the conversation stream (Socket.IO over a
-  WebSocket, `System.Net.WebSockets.ClientWebSocket`), with the streamed reply.
-  A turn declares the frames only when the stream has joined the conversation,
-  and waits for the join for `Runtime.TurnJoinWaitMilliseconds` (3000) at most. After that time,
-  or at once while the stream fails, the turn plays the prepared clips and the
-  stream connects again in the background, with a wait of at most 10 s between
-  attempts while the runtime lives. When the server refuses the conversation
-  (for example after you rotate the API key), the stream stops its attempts for
-  that conversation, and the turns keep the prepared clips until the next
-  conversation (`ResetConversation` or another conversation ID). The refusal of
-  a conversation that you left while the server checked it does not stop the
-  next conversation. WebGL builds
-  have no `ClientWebSocket`, so they keep the prepared clips.
+- **Transport** — Motion frames share the conversation socket with the
+  player line and its streamed reply. A refusal stops reconnect attempts
+  for the named conversation.
 
 ## Appearance Variants
 
@@ -303,7 +309,7 @@ before rotation), parent it under the character and make it inactive.
 
 ## Sight
 
-When the owner of a character turns **sight** on in its Sight tab, the
+When the owner of a character turns **sight** on in its Vision tab, the
 character can see: the SDK sends frames of the game view or of a webcam on the
 conversation stream, the server describes each frame with the owner's vision
 provider, and the character reads the observations of the last 60 s in its
@@ -356,8 +362,7 @@ if (character.SightState == NpcifySightState.Off)
   `ResetConversation` and the end of the component stop sight.
   `Runtime.OnStreamLog` notes the size and the acknowledgement of each frame.
 - **Transport:** the frames go on the conversation stream as the binary
-  Socket.IO event `conversations:sight`. WebGL builds have no
-  `ClientWebSocket` and no sight.
+  Socket.IO event `conversations:sight`.
 
 ## Spatial Voice
 

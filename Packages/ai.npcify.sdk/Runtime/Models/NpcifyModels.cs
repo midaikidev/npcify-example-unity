@@ -36,8 +36,8 @@ namespace Npcify.Sdk.Models
         public Npcify.Sdk.Motion.NpcifyLiveMotionOptions LiveMotion = new Npcify.Sdk.Motion.NpcifyLiveMotionOptions();
         /// <summary>
         /// Play a reply while the server makes it (docs/streaming_reply.md): its first dialogue
-        /// block plays when its audio is ready, before the reply is complete. Off, or without the
-        /// conversation stream (WebGL), a reply plays after its HTTP result.
+        /// block plays when its audio is ready, before the reply is complete. When disabled,
+        /// playback starts on the final Actor result.
         /// </summary>
         public bool StreamPlayback = true;
 

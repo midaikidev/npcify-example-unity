@@ -9,11 +9,11 @@ namespace Npcify.Sdk.Character
     /// <summary>
     /// Replies that play while the server makes them (docs/streaming_reply.md): each published
     /// dialogue prefix of conversations:stream plays when the audio of its blocks is ready; the
-    /// HTTP result completes the reply and plays only when no revision arrived.
+    /// Actor result completes the reply and plays only when no revision arrived.
     /// </summary>
     public sealed partial class NpcifyCharacterRuntime
     {
-        // Tick, stream events, block audio and HTTP results change the playback under this lock.
+        // Tick, stream events, block audio and Actor results change the playback under this lock.
         private readonly object _playbackGate = new object();
         // Turns in progress, oldest first: an open request, or a reply that waits for its first block.
         private readonly List<NpcifyStreamTurn> _turns = new List<NpcifyStreamTurn>();
@@ -28,15 +28,11 @@ namespace Npcify.Sdk.Character
         /// <summary>
         /// True when replies play while they stream: NpcifyOptions.StreamPlayback is on, the
         /// conversation is not baked, and a StagingPreparer comes with a BlockAudioPreparer.
-        /// Otherwise a reply plays after its HTTP result, as before 0.6.0.
+        /// Otherwise a reply plays after its final Actor result.
         /// </summary>
         public bool StreamPlaybackEnabled =>
-#if UNITY_WEBGL && !UNITY_EDITOR
-            false;
-#else
             _options.StreamPlayback && _bakedConversation == null &&
             (StagingPreparer == null || BlockAudioPreparer != null);
-#endif
 
         private static bool IsTurnEvent(string type)
         {
@@ -57,14 +53,14 @@ namespace Npcify.Sdk.Character
             }
         }
 
-        /// <summary>Requests a turn; the reply plays from the stream, or from the HTTP result.</summary>
+        /// <summary>Requests a turn; the reply plays from the stream, or from the Actor result.</summary>
         private async Task<StagingResultPayload> RequestTurnAsync(string message, long sequence, CancellationToken cancellationToken)
         {
             var conversationId = _conversationId;
-            // The server uses the Idempotency-Key as the task ID of the stream events.
+            // The server uses the request ID as the task ID of the stream events.
             var requestId = Guid.NewGuid().ToString("D");
-            var stream = await ResolveTurnStreamAsync(conversationId, cancellationToken);
-            var turn = stream.Joined && StreamPlaybackEnabled ? OpenTurn(requestId, sequence) : null;
+            EnsureConversationStream();
+            var turn = StreamPlaybackEnabled ? OpenTurn(requestId, sequence) : null;
             StagingResultPayload staging;
             try
             {
@@ -76,7 +72,7 @@ namespace Npcify.Sdk.Character
                     requestId,
                     null,
                     6,
-                    stream.Capabilities,
+                    LiveMotionCapabilities ?? Array.Empty<string>(),
                     cancellationToken);
             }
             catch (Exception) when (turn != null && !cancellationToken.IsCancellationRequested && IsCompletedByStream(turn))
@@ -173,7 +169,7 @@ namespace Npcify.Sdk.Character
                     EndTurn(turn, NpcifyTurnStop.Rejected);
                     throw;
                 }
-                Note(turn, owned ? "the HTTP result completes the streamed reply" : "the HTTP result plays as a whole");
+                Note(turn, owned ? "the Actor result completes the streamed reply" : "the Actor result plays as a whole");
                 if (!owned)
                 {
                     // Late events of this turn are ignored: the result plays as a whole.
@@ -295,7 +291,7 @@ namespace Npcify.Sdk.Character
                     case NpcifyStreamChange.Restarted:
                         return;
                     case NpcifyStreamChange.Failed:
-                        // The HTTP request fails too and reports the error.
+                        // The player line fails too and reports the error.
                         Note(turn, "the server stopped the turn");
                         EndTurn(turn, NpcifyTurnStop.Failed);
                         return;

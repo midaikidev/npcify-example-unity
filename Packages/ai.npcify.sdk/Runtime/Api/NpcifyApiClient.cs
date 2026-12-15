@@ -30,6 +30,9 @@ namespace Npcify.Sdk.Api
     public sealed partial class NpcifyApiClient : IDisposable
     {
         private readonly NpcifyOptions _options;
+        internal NpcifyConversationStream ActorStream { get; set; }
+        private string _actorConversation;
+        private string _renderBinding;
         private readonly HttpClient _httpClient;
         private readonly bool _ownsHttpClient;
 
@@ -74,7 +77,7 @@ namespace Npcify.Sdk.Api
 
         /// <summary>
         /// Raised before a turn request (CreateStagingAsync) is sent again, with its
-        /// Idempotency-Key: the server can then run the turn again under the same task ID
+        /// request ID: the server can then run the turn again under the same task ID
         /// (docs/streaming_reply.md). Raised on the thread of the request.
         /// </summary>
         public event Action<string> OnStagingRetry;
@@ -207,7 +210,7 @@ namespace Npcify.Sdk.Api
             var jsonBody =
                 $"{{\"avatarId\":{EncodeJsonString(_options.CharacterId)}{EncodeCapabilities(capabilities)}{EncodeMemoryIdentifier(_options.MemoryIdentifier)}}}";
 
-            using (var request = CreateJsonPostRequest(url, jsonBody, NpcifyPerformanceCodec.MediaType, null, renderSessionId))
+            using (var request = CreateJsonPostRequest(url, jsonBody, NpcifyPerformanceCodec.MediaType, renderSessionId))
             using (var response = await SendAsync(request, null, cancellationToken).ConfigureAwait(false))
             {
                 await EnsureSuccessAsync(response).ConfigureAwait(false);
@@ -223,7 +226,7 @@ namespace Npcify.Sdk.Api
             bool silent = false,
             string requestId = null,
             string renderSessionId = null,
-            int maxRetries = 6,
+            int maxRetries = NpcifyActorPlayer.DefaultRetries,
             CancellationToken cancellationToken = default
         )
         {
@@ -264,64 +267,30 @@ namespace Npcify.Sdk.Api
                 throw new ArgumentException("Message is required.", nameof(message));
             }
 
-            var url = $"{BaseUrl}/conversations/{Uri.EscapeDataString(conversationId)}/stagings";
-            // The server requires a hyphenated UUID.
-            var idempotencyKey = string.IsNullOrWhiteSpace(requestId) ? Guid.NewGuid().ToString("D") : requestId;
-            var parentJson = string.IsNullOrWhiteSpace(parentStagingId)
-                ? "null"
-                : EncodeJsonString(parentStagingId);
-            var jsonBody =
-                $"{{\"content\":{EncodeJsonString(message)},\"silent\":{(silent ? "true" : "false")},\"incrementalPlayback\":true,\"parentStagingId\":{parentJson}{EncodeCapabilities(capabilities)}{EncodeMemoryIdentifier(_options.MemoryIdentifier)}}}";
-
-            int[] retryDelaysMs = { 0, 150, 300, 600, 1200, 2000, 2000 };
-            Exception lastError = null;
-            var totalAttempts = Math.Max(1, Math.Min(retryDelaysMs.Length, maxRetries + 1));
-
-            for (var attempt = 0; attempt < totalAttempts; attempt++)
+            var key = string.IsNullOrWhiteSpace(requestId) ? Guid.NewGuid().ToString("D") : requestId;
+            var parent = string.IsNullOrWhiteSpace(parentStagingId) ? "null" : EncodeJsonString(parentStagingId);
+            var fields = ",\"silent\":" + (silent ? "true" : "false") + ",\"parentStagingId\":" + parent +
+                EncodeCapabilities(capabilities) + EncodeMemoryIdentifier(_options.MemoryIdentifier);
+            var stream = ActorStream ??= new NpcifyConversationStream(_options);
+            if (_actorConversation != null && (conversationId != _actorConversation || renderSessionId != _renderBinding))
             {
-                var delayMs = retryDelaysMs[attempt];
-                if (attempt > 0)
-                {
-                    OnStagingRetry?.Invoke(idempotencyKey);
-                }
-                if (delayMs > 0)
-                {
-                    await Task.Delay(delayMs, cancellationToken).ConfigureAwait(false);
-                }
-
-                try
-                {
-                    using (var request = CreateJsonPostRequest(
-                        url,
-                        jsonBody,
-                        NpcifyPerformanceCodec.MediaType,
-                        idempotencyKey,
-                        renderSessionId))
-                    using (var response = await SendAsync(request, TurnTimeout, cancellationToken).ConfigureAwait(false))
-                    {
-                        if (response.IsSuccessStatusCode)
-                        {
-                            var responseBytes = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
-                            return NpcifySchemaMapper.DecodeStaging(responseBytes);
-                        }
-
-                        if (!ShouldRetryStaging(response.StatusCode) || attempt == totalAttempts - 1)
-                        {
-                            await EnsureSuccessAsync(response).ConfigureAwait(false);
-                        }
-                    }
-                }
-                catch (NpcifyApiException ex)
-                {
-                    lastError = ex;
-                    if (!ShouldRetryStaging(ex.StatusCode) || attempt == totalAttempts - 1)
-                    {
-                        throw;
-                    }
-                }
+                stream.Leave();
             }
-
-            throw lastError ?? new InvalidOperationException("Failed to create staging.");
+            _actorConversation = conversationId;
+            _renderBinding = renderSessionId;
+            var generation = stream.Generation;
+            try
+            {
+                var bytes = await NpcifyActorPlayer.SendAsync(
+                    token => stream.PlayerAsync(conversationId, generation, token), key, message, fields,
+                    renderSessionId, TurnTimeout, maxRetries, _ => OnStagingRetry?.Invoke(key),
+                    cancellationToken).ConfigureAwait(false);
+                return NpcifySchemaMapper.DecodeStaging(bytes);
+            }
+            catch (NpcifyLineException error)
+            {
+                throw new NpcifyApiException((HttpStatusCode)error.Status, error.Message, error.Message);
+            }
         }
 
         /// <summary>
@@ -449,6 +418,7 @@ namespace Npcify.Sdk.Api
             {
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
                 request.Headers.TryAddWithoutValidation("X-API-Token", token);
+                request.Headers.TryAddWithoutValidation("X-Npcify-Integration", "unity");
             }
 
             if (!string.IsNullOrWhiteSpace(renderSessionId))
@@ -463,16 +433,10 @@ namespace Npcify.Sdk.Api
             string url,
             string jsonBody,
             string acceptMediaType,
-            string idempotencyKey = null,
             string renderSessionId = null
         )
         {
             var request = CreateRequest(HttpMethod.Post, url, acceptMediaType, renderSessionId);
-            if (!string.IsNullOrWhiteSpace(idempotencyKey))
-            {
-                request.Headers.TryAddWithoutValidation("Idempotency-Key", idempotencyKey);
-            }
-
             request.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
             return request;
         }
@@ -491,12 +455,6 @@ namespace Npcify.Sdk.Api
                 limit.CancelAfter(timeout ?? RequestTimeout);
                 return await _httpClient.SendAsync(request, limit.Token).ConfigureAwait(false);
             }
-        }
-
-        private static bool ShouldRetryStaging(HttpStatusCode statusCode)
-        {
-            var code = (int)statusCode;
-            return code == 409 || code == 502 || code == 503 || code == 504;
         }
 
         private static async Task EnsureSuccessAsync(HttpResponseMessage response)
@@ -767,6 +725,7 @@ namespace Npcify.Sdk.Api
 
         public void Dispose()
         {
+            ActorStream?.Dispose();
             if (_ownsHttpClient)
             {
                 _httpClient.Dispose();

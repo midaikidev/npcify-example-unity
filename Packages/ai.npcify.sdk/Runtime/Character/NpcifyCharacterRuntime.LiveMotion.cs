@@ -48,65 +48,6 @@ namespace Npcify.Sdk.Character
         private IReadOnlyList<string> LiveMotionCapabilities =>
             WantsLiveMotion ? new[] { NpcifyMotionFrames.Capability } : null;
 
-        /// <summary>The longest time in milliseconds that a turn waits for the stream to join.</summary>
-        public int TurnJoinWaitMilliseconds { get; set; } = 3000;
-
-        // A turn stopped waiting for the stream of this conversation; later turns do not wait for it.
-        private string _streamJoinGivenUp;
-
-        private struct TurnStream
-        {
-            public bool Joined;
-            // Always sent: without the list the server uses the capabilities of the conversation.
-            public IReadOnlyList<string> Capabilities;
-        }
-
-        /// <summary>
-        /// The stream of a turn. The streamed reply and the live motion frames arrive on the
-        /// conversation stream while the server makes the turn, so a turn uses them only when the
-        /// stream has joined. A turn waits a few seconds for the join at most and does not wait for
-        /// a join that is known to fail: the reply then plays after its HTTP result with the
-        /// prepared clips, while the stream tries again in the background.
-        /// </summary>
-        private async Task<TurnStream> ResolveTurnStreamAsync(
-            string conversationId,
-            CancellationToken cancellationToken)
-        {
-            var none = new TurnStream { Joined = false, Capabilities = Array.Empty<string>() };
-            var live = WantsLiveMotion;
-            if (!live && !StreamPlaybackEnabled)
-            {
-                return none;
-            }
-            var joined = new TurnStream
-            {
-                Joined = true,
-                Capabilities = live ? LiveMotionCapabilities : Array.Empty<string>(),
-            };
-            if (_stream != null && _stream.IsJoined(conversationId))
-            {
-                return joined;
-            }
-            if (_streamJoinGivenUp == conversationId ||
-                (_stream != null && (_stream.IsFailing(conversationId) || _stream.IsRefused(conversationId))))
-            {
-                return none;
-            }
-            var join = JoinStreamAsync(conversationId, CancellationToken.None);
-            using (var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
-            {
-                var finished = await Task.WhenAny(join, Task.Delay(Math.Max(0, TurnJoinWaitMilliseconds), wait.Token));
-                wait.Cancel();
-                cancellationToken.ThrowIfCancellationRequested();
-                if (finished == join && join.Result)
-                {
-                    return joined;
-                }
-            }
-            _streamJoinGivenUp = conversationId;
-            return none;
-        }
-
         /// <summary>
         /// Warms up live motion for the current conversation, once, on the player's intent: call it
         /// when the player starts to type a reply or presses to talk, before the message. It does
@@ -131,15 +72,20 @@ namespace Npcify.Sdk.Character
             return await _api.WarmUpLiveMotionAsync(conversationId, cancellationToken);
         }
 
-        private async Task<bool> JoinStreamAsync(string conversationId, CancellationToken cancellationToken)
+        private void EnsureConversationStream()
         {
             if (_stream == null)
             {
-                _stream = _streamFactory();
+                _stream = _api.ActorStream ??= _streamFactory();
                 _stream.StreamEvent += HandleStreamEvent;
                 _stream.SightObservation += HandleSightObservation;
                 _stream.Log += message => _mainThreadWork.Enqueue(() => OnStreamLog?.Invoke(message));
             }
+        }
+
+        private async Task<bool> JoinStreamAsync(string conversationId, CancellationToken cancellationToken)
+        {
+            EnsureConversationStream();
             try
             {
                 return await _stream.JoinAsync(conversationId, cancellationToken);

@@ -33,7 +33,7 @@ namespace Npcify.Sdk.Character
         None,
         /// <summary>The game stopped the speech (StopSpeaking, a new conversation, a cancelled task).</summary>
         Game,
-        /// <summary>A newer reply plays, or the HTTP result plays as a whole.</summary>
+        /// <summary>A newer reply plays, or the line result plays as a whole.</summary>
         Superseded,
         /// <summary>The SDK refused a revision that changed published dialogue.</summary>
         Rejected,
@@ -44,7 +44,7 @@ namespace Npcify.Sdk.Character
     /// <summary>
     /// One reply that plays while the server makes it (docs/streaming_reply.md): the numbered
     /// timeline revisions of conversations:stream, the MP3 chunks of each speech block, the reply
-    /// options, and the reconciliation with the HTTP result. A revision only adds dialogue, and
+    /// options, and the reconciliation with the line result. A revision only adds dialogue, and
     /// only the last (pending) speech block can grow; a revision that changes published dialogue
     /// fails the turn, unless the request was sent again (then it starts a rerun). The runtime
     /// calls it under its playback lock.
@@ -76,7 +76,7 @@ namespace Npcify.Sdk.Character
             return Interlocked.Increment(ref _nextSequence);
         }
 
-        /// <summary>The Idempotency-Key of the turn request; the server uses it as the task ID.</summary>
+        /// <summary>The request ID of the turn request; the server uses it as the task ID.</summary>
         public string TaskId { get; }
 
         /// <summary>Later turns have higher numbers.</summary>
@@ -86,18 +86,18 @@ namespace Npcify.Sdk.Character
         public double ElapsedSeconds => _clock.Elapsed.TotalSeconds;
 
         /// <summary>
-        /// The staging that plays: revisions add to it, and the HTTP result completes it. A rerun
+        /// The staging that plays: revisions add to it, and the line result completes it. A rerun
         /// gets a new object.
         /// </summary>
         public StagingResultPayload Payload { get; private set; }
 
-        /// <summary>A timeline revision arrived: the stream plays this reply, not the HTTP result.</summary>
+        /// <summary>A timeline revision arrived: the stream plays this reply, not the line result.</summary>
         public bool HasTimeline { get; private set; }
 
-        /// <summary>The dialogue is complete (the staging event or the HTTP result).</summary>
+        /// <summary>The dialogue is complete (the staging event or the line result).</summary>
         public bool Complete { get; private set; }
 
-        /// <summary>The options and the text are known (the options event or the HTTP result).</summary>
+        /// <summary>The options and the text are known (the options event or the line result).</summary>
         public bool HasFinal { get; private set; }
 
         /// <summary>Why the turn plays no more (None: it can still play).</summary>
@@ -110,7 +110,7 @@ namespace Npcify.Sdk.Character
 
         public bool PlaybackStarted { get; private set; }
 
-        /// <summary>The HTTP request of the turn finished (a result or a failure).</summary>
+        /// <summary>The player line of the turn finished (a result or a failure).</summary>
         public bool RequestClosed { get; set; }
 
         /// <summary>
@@ -198,7 +198,7 @@ namespace Npcify.Sdk.Character
         }
 
         /// <summary>
-        /// Applies the HTTP result. Returns false when the result plays as a whole: no revision
+        /// Applies the line result. Returns false when the result plays as a whole: no revision
         /// arrived, the server failed the stream, or after a retry the result does not continue
         /// the published dialogue (a rerun whose events did not arrive). A turn that the game
         /// stopped or that a newer reply replaced does not play again: it takes the complete
