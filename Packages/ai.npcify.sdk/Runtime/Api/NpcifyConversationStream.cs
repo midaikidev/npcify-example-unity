@@ -13,8 +13,9 @@ namespace Npcify.Sdk.Api
     /// The conversation stream of the server (<c>conversations:stream</c> over Socket.IO): the
     /// SDK joins the room of its conversation before a turn, so that the streamed reply and the
     /// live motion frames reach it while the server generates the turn. It reconnects after a
-    /// lost connection and joins the conversation again. Sight frames go on the same connection
-    /// (NpcifyConversationStream.Sight.cs). Events arrive on a background thread.
+    /// lost connection and joins the conversation again. Sight frames and the player's speech go
+    /// on the same connection (NpcifyConversationStream.Sight.cs and .Speech.cs). Events arrive
+    /// on a background thread.
     /// </summary>
     public sealed partial class NpcifyConversationStream : IDisposable
     {
@@ -356,7 +357,8 @@ namespace Npcify.Sdk.Api
             }
         }
 
-        private async Task<string> RequestAsync(Connection connection, string eventName, string json, CancellationToken cancellationToken)
+        private async Task<string> RequestAsync(Connection connection, string eventName, string json, CancellationToken cancellationToken,
+            int timeoutMs = TimeoutMs)
         {
             var reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             long ackId;
@@ -373,7 +375,7 @@ namespace Npcify.Sdk.Api
                     return null;
                 }
                 await SendAsync(connection, NpcifySocketIo.Event(eventName, json, ackId), cancellationToken).ConfigureAwait(false);
-                return await WithTimeout(reply.Task, TimeSpan.FromMilliseconds(TimeoutMs), cancellationToken).ConfigureAwait(false);
+                return await WithTimeout(reply.Task, TimeSpan.FromMilliseconds(timeoutMs), cancellationToken).ConfigureAwait(false);
             }
             catch (TimeoutException)
             {

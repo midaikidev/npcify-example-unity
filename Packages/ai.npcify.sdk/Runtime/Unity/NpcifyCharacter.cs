@@ -270,6 +270,7 @@ namespace Npcify.Sdk.Unity
         public void ResetConversation()
         {
             EnsureInitialized();
+            CancelListening();
             if (audioSourceComponent != null && audioSourceComponent.isPlaying)
             {
                 audioSourceComponent.Stop();

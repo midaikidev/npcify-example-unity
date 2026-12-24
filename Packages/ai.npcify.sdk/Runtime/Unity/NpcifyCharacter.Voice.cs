@@ -13,8 +13,8 @@ namespace Npcify.Sdk.Unity
 {
     /// <summary>
     /// Voice input of NpcifyCharacter (docs/voice-input.md): the microphone records while
-    /// the player holds the push-to-talk key or button, or until code stops it. At the
-    /// release the recording goes to the server, and its text becomes the player's message.
+    /// the player holds the push-to-talk key or button, or until code stops it. The audio
+    /// streams to the server meanwhile, and its text becomes the player's message.
     /// </summary>
     public sealed partial class NpcifyCharacter
     {
@@ -39,7 +39,7 @@ namespace Npcify.Sdk.Unity
         private AudioClip _microphoneClip;
         private string _microphoneDeviceInUse;
         private int _microphoneReadPosition;
-        private readonly List<float> _recordedSamples = new List<float>();
+        private NpcifyVoiceRecording _recording;
         private float _listeningStartedAt;
         private bool _pushToTalkActive;
         private float _pushToTalkPressedAt;
@@ -79,7 +79,6 @@ namespace Npcify.Sdk.Unity
             {
                 throw new InvalidOperationException("Listening has already started.");
             }
-            _runtime.RequireVoice();
             options = options ?? new NpcifyListeningOptions();
             if (string.IsNullOrWhiteSpace(options.Language) && !string.IsNullOrWhiteSpace(speechLanguage))
             {
@@ -89,6 +88,7 @@ namespace Npcify.Sdk.Unity
                 options.MaxDurationSeconds,
                 1f,
                 NpcifySpeechAudio.MaxDurationSeconds);
+            _recording = _runtime.StartRecording(options);
             _listenOptions = options;
             _silence = options.EndOnSilenceSeconds > 0f
                 ? new NpcifySilenceDetector(options.EndOnSilenceSeconds)
@@ -119,20 +119,16 @@ namespace Npcify.Sdk.Unity
             }
             var listening = _listening;
             ReadMicrophone();
-            var samples = _recordedSamples.ToArray();
-            var rate = _microphoneClip != null ? _microphoneClip.frequency : NpcifySpeechAudio.SampleRate;
-            var channels = _microphoneClip != null ? _microphoneClip.channels : 1;
+            if (_listeningState != NpcifyListeningState.Listening)
+            {
+                // The silence rule ended this recording with its last samples.
+                return await listening.Task;
+            }
             CloseMicrophone();
             SetListeningState(NpcifyListeningState.Recognizing);
             try
             {
-                var pcm = NpcifySpeechAudio.ToPcm16Mono16k(samples, channels, rate);
-                // Less than 100 ms is no speech: nothing is sent or charged.
-                var result = pcm.Length < NpcifySpeechAudio.SampleRate / 10
-                    ? new NpcifySpeechInputResult()
-                    : await _runtime.RecognizeAndReplyAsync(
-                        NpcifySpeechAudio.EncodeWav(pcm),
-                        _listenOptions);
+                var result = await _runtime.FinishRecordingAsync(_recording);
                 SetListeningState(NpcifyListeningState.Idle);
                 listening.TrySetResult(result);
                 return result;
@@ -154,6 +150,7 @@ namespace Npcify.Sdk.Unity
                 return;
             }
             CloseMicrophone();
+            _recording.Cancel();
             SetListeningState(NpcifyListeningState.Idle);
             _listening?.TrySetResult(null);
         }
@@ -334,7 +331,6 @@ namespace Npcify.Sdk.Unity
                 yield break;
             }
             _microphoneReadPosition = 0;
-            _recordedSamples.Clear();
             _listeningStartedAt = Time.realtimeSinceStartup;
             _microphoneStart = null;
             SetListeningState(NpcifyListeningState.Listening);
@@ -358,13 +354,12 @@ namespace Npcify.Sdk.Unity
                 _microphoneStart = null;
             }
             _microphoneReadPosition = 0;
-            _recordedSamples.Clear();
             _listeningStartedAt = Time.realtimeSinceStartup;
             SetListeningState(NpcifyListeningState.Listening);
             return true;
         }
 
-        /// <summary>Copies the new samples of the looping microphone clip and applies the silence rule.</summary>
+        /// <summary>Gives the new samples of the looping microphone clip to the recording and applies the silence rule.</summary>
         private void ReadMicrophone()
         {
             if (_microphoneClip == null)
@@ -397,7 +392,7 @@ namespace Npcify.Sdk.Unity
                 Array.Copy(tail, 0, buffer, head.Length, tail.Length);
             }
             _microphoneReadPosition = position;
-            _recordedSamples.AddRange(buffer);
+            _recording.Push(buffer, channels, _microphoneClip.frequency);
             if (_silence != null &&
                 _silence.Push(
                     NpcifySpeechAudio.Level(buffer, 0, buffer.Length),
@@ -420,7 +415,6 @@ namespace Npcify.Sdk.Unity
                 Destroy(_microphoneClip);
                 _microphoneClip = null;
             }
-            _recordedSamples.Clear();
         }
 
         private void FailListening(
@@ -433,6 +427,7 @@ namespace Npcify.Sdk.Unity
                 return;
             }
             CloseMicrophone();
+            _recording.Cancel();
             SetListeningState(NpcifyListeningState.Idle);
             var error = new NpcifyMicrophoneException(code, message);
             OnError?.Invoke(error);

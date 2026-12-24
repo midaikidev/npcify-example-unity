@@ -299,11 +299,12 @@ namespace Npcify.Sdk.Character
                 _conversationId = createdConv.ConversationId;
                 _activeStagingId = createdConv.OpeningStaging?.StagingId;
             }
+            var conversationId = _conversationId;
             NpcifySpeechTranscript transcript;
             try
             {
                 transcript = await _api.RecognizeSpeechAsync(
-                    _conversationId,
+                    conversationId,
                     wav,
                     options.Language,
                     cancellationToken);
@@ -313,20 +314,10 @@ namespace Npcify.Sdk.Character
                 OnError?.Invoke(ex);
                 throw;
             }
-            OnTranscript?.Invoke(transcript);
-            var text = transcript.Text?.Trim() ?? string.Empty;
-            var result = new NpcifySpeechInputResult
-            {
-                Text = text,
-                Language = transcript.Language,
-                DurationMs = transcript.DurationMs,
-            };
-            if (options.Send && text.Length > 0)
-            {
-                result.Sent = true;
-                result.Turn = SendAsync(text, cancellationToken);
-            }
-            return result;
+            // The conversation can end meanwhile: its speech is no message of the next one.
+            return conversationId == _conversationId
+                ? ReplyWithTranscript(transcript, options, cancellationToken)
+                : new NpcifySpeechInputResult();
         }
 
         /// <summary>Sends a recognised text that RecognizeAndReplyAsync did not send. It needs Voice.</summary>

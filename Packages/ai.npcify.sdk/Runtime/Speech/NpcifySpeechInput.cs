@@ -166,7 +166,7 @@ namespace Npcify.Sdk.Speech
         public bool Silent;
     }
 
-    /// <summary>The response of POST /conversations/:id/speech.</summary>
+    /// <summary>The recognised speech of the player, from the conversation socket or from POST /conversations/:id/speech.</summary>
     public sealed class NpcifySpeechTranscript
     {
         public string Text = string.Empty;
@@ -196,8 +196,8 @@ namespace Npcify.Sdk.Speech
         public const float MinHoldSeconds = 0.3f;
 
         /// <summary>
-        /// Interleaved float samples at any rate to 16 kHz mono 16-bit. Downsampling
-        /// averages the input samples of each output sample, as the web SDK does.
+        /// A whole recording of interleaved float samples at any rate to 16 kHz mono 16-bit,
+        /// at most 30 seconds (NpcifyPcmStream).
         /// </summary>
         public static short[] ToPcm16Mono16k(float[] samples, int channels, int inputRate, int count = -1)
         {
@@ -205,42 +205,10 @@ namespace Npcify.Sdk.Speech
             {
                 return Array.Empty<short>();
             }
-            var frames = (count < 0 ? samples.Length : Math.Min(count, samples.Length)) / channels;
-            var ratio = inputRate / (double)SampleRate;
-            var output = new List<short>((int)(frames / ratio) + 1);
-            double sum = 0;
-            var summed = 0;
-            double phase = 0;
-            for (var frame = 0; frame < frames; frame++)
-            {
-                double value = 0;
-                for (var channel = 0; channel < channels; channel++)
-                {
-                    value += samples[frame * channels + channel];
-                }
-                sum += value / channels;
-                summed++;
-                phase += 1;
-                while (phase >= ratio)
-                {
-                    phase -= ratio;
-                    output.Add(ToShort(sum / Math.Max(1, summed)));
-                    if (ratio >= 1)
-                    {
-                        sum = 0;
-                        summed = 0;
-                    }
-                }
-                if (ratio < 1)
-                {
-                    sum = 0;
-                    summed = 0;
-                }
-            }
-            if (summed > 0 && ratio >= 1)
-            {
-                output.Add(ToShort(sum / summed));
-            }
+            var output = new List<short>();
+            var stream = new NpcifyPcmStream();
+            stream.Push(samples, channels, inputRate, output, count);
+            stream.Flush(output);
             return output.Count > MaxSamples ? output.GetRange(0, MaxSamples).ToArray() : output.ToArray();
         }
 
@@ -288,10 +256,64 @@ namespace Npcify.Sdk.Speech
             return (float)Math.Sqrt(sum / Math.Max(1, end - offset));
         }
 
-        private static short ToShort(double value)
+        internal static short ToShort(double value)
         {
             var clamped = Math.Max(-1.0, Math.Min(1.0, value));
             return (short)Math.Round(clamped < 0 ? clamped * 32768 : clamped * 32767);
+        }
+    }
+
+    /// <summary>
+    /// Interleaved float samples at one rate to 16 kHz mono 16-bit, part by part, without a seam.
+    /// Downsampling averages the input samples of each output sample, as the web SDK does.
+    /// </summary>
+    internal sealed class NpcifyPcmStream
+    {
+        private double _sum;
+        private int _summed;
+        private double _phase;
+
+        public void Push(float[] samples, int channels, int inputRate, List<short> output, int count = -1)
+        {
+            var frames = (count < 0 ? samples.Length : Math.Min(count, samples.Length)) / channels;
+            var ratio = inputRate / (double)NpcifySpeechAudio.SampleRate;
+            for (var frame = 0; frame < frames; frame++)
+            {
+                double value = 0;
+                for (var channel = 0; channel < channels; channel++)
+                {
+                    value += samples[frame * channels + channel];
+                }
+                _sum += value / channels;
+                _summed++;
+                _phase += 1;
+                while (_phase >= ratio)
+                {
+                    _phase -= ratio;
+                    output.Add(NpcifySpeechAudio.ToShort(_sum / Math.Max(1, _summed)));
+                    if (ratio >= 1)
+                    {
+                        _sum = 0;
+                        _summed = 0;
+                    }
+                }
+                if (ratio < 1)
+                {
+                    _sum = 0;
+                    _summed = 0;
+                }
+            }
+        }
+
+        /// <summary>The input samples after the last whole output sample.</summary>
+        public void Flush(List<short> output)
+        {
+            if (_summed > 0)
+            {
+                output.Add(NpcifySpeechAudio.ToShort(_sum / _summed));
+                _sum = 0;
+                _summed = 0;
+            }
         }
     }
 

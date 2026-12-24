@@ -1,12 +1,13 @@
 # Npcify Unity SDK (`ai.npcify.sdk`)
 
+<!-- public:start -->
 Unity Package Manager (UPM) client for embedding Npcify AI characters into Unity 2022.3+ and Unity 6 3D games.
 
 ## Features
 
 - **NPCP v1.0 Binary Performance Codec (`NpcifyPerformanceCodec`, `NpcifyMsgPack`)**: Zero-dependency C# implementation of the 24-byte NPCP envelope, IEEE 802.3 CRC-32 validation, bounded GZip decompression, and strict MessagePack wire subset validation.
 - **Offline Baked Conversations (`NpcifyBakedConversation`)**: Load `.npcp` baked conversation assets (`npcify.baked-conversation`) with embedded WAV/PCM audio, cycle/parent/option validation, and instant offline branching (`Start()`, `Select()`, `Reply()`, `Worldline()`).
-- **Live conversations** — Since 0.11.0 `NpcifyApiClient` opens conversations with a scoped key. All player lines use the [Actor Protocol](../../docs/actor-protocol.md). WebGL uses the browser WebSocket.
+- **Live conversations** — Since 0.11.0 `NpcifyApiClient` opens conversations with a scoped key. All player lines use the Actor Protocol. WebGL uses the browser WebSocket.
 - **Layered Facial Expression & Viseme Mixer (`NpcifyFacialMixer`, `NpcifyVisemePlayer`)**: Multi-layer blending (`Emotion`, `Viseme`, `Blink`, `Gaze`), exponential smoothing, blinks as people do ([Blinks](#blinks)), coarticulated viseme scheduling, and automatic alias resolution across VRM 1.0 (`aa`, `ih`, `ou`, `ee`, `oh`, `happy`), VRM 0.x (`A`, `I`, `U`, `E`, `O`, `Joy`), and ARKit/Fcl blendshapes.
 - **Unity `MonoBehaviour` Integration (`NpcifyCharacter`)**:
   - Real-time access to `Root`, `Animator`, `SkinnedMeshRenderers`, `Meshes`, `Materials`, and humanoid bones via `GetBone(HumanBodyBones)`.
@@ -35,14 +36,14 @@ Add the Npcify scoped registry and `ai.npcify.sdk` to `Packages/manifest.json`:
     }
   ],
   "dependencies": {
-    "ai.npcify.sdk": "0.11.0"
+    "ai.npcify.sdk": "0.13.0"
   }
 }
 ```
 
 ### Option 2: Download `.tgz` Tarball
 
-Download the latest UPM package tarball from `https://npcify.ai/sdk/unity/latest` (or a specific version from `https://npcify.ai/sdk/unity/app/0.11.0`), then in Unity open **Window > Package Manager > + > Install package from tarball...** and select the downloaded `ai.npcify.sdk-<version>.tgz` file.
+Download the latest UPM package tarball from `https://npcify.ai/sdk/unity/latest` (or a specific version from `https://npcify.ai/sdk/unity/app/0.13.0`), then in Unity open **Window > Package Manager > + > Install package from tarball...** and select the downloaded `ai.npcify.sdk-<version>.tgz` file.
 
 ## Quick Start (3D Game Integration)
 
@@ -129,8 +130,7 @@ public sealed class NpcifyGameExample : MonoBehaviour
 
 ## Streamed Replies
 
-Since 0.6.0 a reply plays while the server makes it, as in the Web SDK
-([streaming reply](../../docs/streaming_reply.md#engine-sdks)). The first
+Since 0.6.0 a reply plays while the server makes it, as in the Web SDK. The first
 dialogue block plays when its audio is complete; the next blocks follow without
 a gap and without a repeated block.
 
@@ -142,8 +142,7 @@ a gap and without a repeated block.
   result, a refusal (`ACTOR_LINE_TOO_LONG`, `ACTOR_LINE_REFUSED`,
   `ACTOR_ACCESS_DENIED`), a leave of the conversation (`ACTOR_SESSION_CLOSED`),
   or the time bounds of the Web SDK: 120 s from the send (`ACTOR_LINE_TIMEOUT`),
-  25 s for a refused connect or a busy turn
-  ([ADR 0018](../../docs/adr/0018-player-session-availability.md)).
+  25 s for a refused connect or a busy turn.
 - **Audio:** the speech of a block arrives as MP3 chunks. When the chunks of a
   block are complete, `NpcifyCharacter` decodes them (`Runtime.BlockAudioPreparer`)
   and the block can start. The last block can play while the server still
@@ -191,8 +190,7 @@ a gap and without a repeated block.
 ## Voice Input
 
 The player can talk to the character when its owner turned voice input on
-(the STT tab of the character in the dashboard; see
-[voice input](../../docs/voice-input.md)). The microphone records while the
+(the STT tab of the character in the dashboard). The microphone records while the
 player holds a key or a button; at the release the recording goes to the
 server, and its text becomes the player's message. The runtime reads the
 character's info once before the conversation starts; with voice input off,
@@ -235,15 +233,18 @@ listening throws `NpcifyInputModeException` and nothing is recorded or sent.
   for the permission on the first recording (iOS and Android). Set
   **Player Settings > Microphone Usage Description** for iOS. Unity WebGL has no
   microphone; use the web SDK there.
-- **Upload:** at the release the SDK sends one WAV file to
-  `POST /conversations/:id/speech`, then the text as a turn. The server charges
-  the recognition to the character owner at the provider's price.
+- **Transport:** the audio streams on the conversation socket while the player
+  speaks, from 0.3 s on. When the stream gives no text (no connection, a
+  timeout, a refusal), the SDK sends the same recording as one WAV file to
+  `POST /conversations/:id/speech`. The server charges each recognition to the
+  character owner at the provider's price.
+- **Own microphone:** `NpcifyCharacterRuntime.StartRecording(options)` gives a
+  recording that takes your samples (`Push`); `FinishRecordingAsync` ends it.
 
 ## Live Motion
 
 When the owner of a character turns **Live motion** on, the server generates
-the body motion of each reply and streams it as pose frames
-([real-time motion](../../docs/realtime-motion.md)). The SDK plays them on a
+the body motion of each reply and streams it as pose frames. The SDK plays them on a
 UniVRM 1.0 model; for any other character it keeps the prepared animation
 clips.
 
@@ -278,7 +279,7 @@ clips.
 ## Appearance Variants
 
 A staging can change the character's appearance variant with a
-`switch_variant` tool call ([performance protocol](../../docs/performance-protocol.md)).
+`switch_variant` tool call.
 Give each variant a model in `variantBindings` (Inspector): a variant key and an
 avatar root under the character. At a change `NpcifyCharacter` makes the root of
 the next variant active, the others inactive, and raises `OnVariantChanged`.
@@ -313,7 +314,7 @@ When the owner of a character turns **sight** on in its Vision tab, the
 character can see: the SDK sends frames of the game view or of a webcam on the
 conversation stream, the server describes each frame with the owner's vision
 provider, and the character reads the observations of the last 60 s in its
-next reply ([sight](../../docs/sight.md)). The owner pays each frame.
+next reply. The owner pays each frame.
 
 ```csharp
 await character.CreateConversationAsync();
@@ -380,8 +381,7 @@ character, so that the distance to the NPC sets the volume.
 ## Blinks
 
 The face blinks as people do, by the rules of the Web SDK and the rendered
-video ([template-face playback](../../packages/vrm-renderer/README.md#template-face-playback),
-`NpcifyIdleBlinks`):
+video (`NpcifyIdleBlinks`):
 
 - The interval between two blinks is irregular: 3.2 s in the middle, 1.2 s at
   least, 9 s at most (about 17 blinks a minute). While the character speaks
@@ -442,6 +442,20 @@ with another VRM loader can give the expressions itself:
 [midaikidev/npcify-example-unity](https://github.com/midaikidev/npcify-example-unity)
 is a third-person game with a baked offline NPC and an online NPC. It shows
 runtime VRM loading with UniVRM, VRMA animations and an RPG dialogue UI.
+<!-- public:end -->
+
+## Internal documents
+
+For the maintainers of this repository (not on the website):
+
+- [Actor Protocol](../../docs/actor-protocol.md)
+- [Streaming reply](../../docs/streaming_reply.md#engine-sdks)
+- [ADR 0018: player session availability](../../docs/adr/0018-player-session-availability.md)
+- [Voice input](../../docs/voice-input.md)
+- [Real-time motion](../../docs/realtime-motion.md)
+- [Performance protocol](../../docs/performance-protocol.md)
+- [Sight](../../docs/sight.md)
+- [Template-face playback](../../packages/vrm-renderer/README.md#template-face-playback)
 
 ## Running Tests
 
