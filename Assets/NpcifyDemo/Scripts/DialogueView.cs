@@ -269,7 +269,7 @@ namespace NpcifyDemo
             var replyRect = (RectTransform)_replyRow.transform;
             replyRect.SetParent(panel.rectTransform, false);
             replyRect.anchorMin = new Vector2(0f, 0f);
-            replyRect.anchorMax = new Vector2(0.62f, 0f);
+            replyRect.anchorMax = new Vector2(0.57f, 0f);
             replyRect.pivot = new Vector2(0f, 0f);
             replyRect.anchoredPosition = new Vector2(40f, 14f);
             replyRect.sizeDelta = new Vector2(0f, 52f);

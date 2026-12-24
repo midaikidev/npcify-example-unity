@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Npcify.Sdk.Models;
+using Npcify.Sdk.Speech;
 using StarterAssets;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -11,7 +12,8 @@ namespace NpcifyDemo
 {
     /// <summary>
     /// Finds the NPC near the player, shows the interaction prompt, and runs the
-    /// conversation: speech with typewriter text, then reply choices.
+    /// conversation: speech with typewriter text, then reply choices, a typed reply or a
+    /// spoken reply (hold V).
     /// </summary>
     public sealed class NpcDialogueController : MonoBehaviour
     {
@@ -24,6 +26,7 @@ namespace NpcifyDemo
             Waiting,
             Speaking,
             Choosing,
+            Listening,
         }
 
         [SerializeField] private Transform player;
@@ -43,7 +46,10 @@ namespace NpcifyDemo
         private StagingResultPayload _staging;
         private CancellationTokenSource _conversation;
         private string _pendingRetryMessage;
+        private string _sentMessage;
+        private float _talkStartedAt;
         private bool _ending;
+        private bool _replyEnabled;
         private bool _replyFieldWasFocused;
 
         public NpcifyNpc ActiveNpc => _active;
@@ -78,6 +84,15 @@ namespace NpcifyDemo
             else
             {
                 UpdateConversation();
+            }
+        }
+
+        private void OnApplicationFocus(bool focused)
+        {
+            if (!focused && _phase == Phase.Listening)
+            {
+                // The game does not get the release of the key.
+                _active.Character.CancelListening();
             }
         }
 
@@ -174,8 +189,11 @@ namespace NpcifyDemo
             switch (_phase)
             {
                 case Phase.Waiting:
-                    var dots = new string('.', 1 + (int)(Time.time * 2.5f) % 3);
-                    view.SetBody($"<i><color=#B9BECB>{_active.DisplayName} is thinking{dots}</color></i>");
+                    var sent = _sentMessage != null ? $"“{_sentMessage}”\n" : string.Empty;
+                    view.SetBody(sent + StatusText($"{_active.DisplayName} is thinking"));
+                    break;
+                case Phase.Listening:
+                    view.SetBody(StatusText(ListeningText(character.ListeningState)));
                     break;
                 case Phase.Speaking:
                     var revealed = character.Speech.RevealedText;
@@ -191,6 +209,14 @@ namespace NpcifyDemo
             if (keyboard.escapeKey.wasPressedThisFrame)
             {
                 Close();
+                return;
+            }
+            if (_phase == Phase.Listening)
+            {
+                if (!keyboard.vKey.isPressed)
+                {
+                    StopTalking();
+                }
                 return;
             }
             var replyFieldFocused = view.IsReplyFieldFocused;
@@ -211,6 +237,11 @@ namespace NpcifyDemo
             if (keyboard.tabKey.wasPressedThisFrame)
             {
                 view.FocusReplyField();
+            }
+            if (keyboard.vKey.wasPressedThisFrame && _replyEnabled && _active.AllowVoiceReply)
+            {
+                _ = TalkAsync();
+                return;
             }
             for (var i = 0; i < 9; i++)
             {
@@ -268,7 +299,7 @@ namespace NpcifyDemo
             }
             var npc = _active;
             var token = RestartConversationToken();
-            EnterWaiting();
+            EnterWaiting(message);
             try
             {
                 var staging = await npc.ReplyAsync(message, token);
@@ -291,6 +322,61 @@ namespace NpcifyDemo
             {
                 ShowError(npc, ex, message);
             }
+        }
+
+        // Hold to talk: the SDK streams the microphone while the player speaks, so the text comes
+        // soon after the release. The text then goes the way of a typed reply.
+        private async Task TalkAsync()
+        {
+            var npc = _active;
+            _talkStartedAt = Time.unscaledTime;
+            EnterListening();
+            string text = null;
+            string notice = null;
+            try
+            {
+                var result = await npc.Character.StartListening(new NpcifyListeningOptions { Send = false });
+                text = result?.Text;
+                if (text == string.Empty)
+                {
+                    notice = "No speech was heard";
+                }
+            }
+            catch (Exception ex)
+            {
+                // For example no microphone, or no permission to use it.
+                notice = ex.Message;
+            }
+            if (npc != _active || _phase != Phase.Listening)
+            {
+                return;
+            }
+            if (!string.IsNullOrEmpty(text))
+            {
+                await SendReplyAsync(text);
+                return;
+            }
+            EnterChoosing();
+            if (notice != null)
+            {
+                view.SetHint(notice);
+            }
+        }
+
+        private void StopTalking()
+        {
+            var character = _active.Character;
+            if (character.ListeningState == NpcifyListeningState.Recognizing)
+            {
+                return;
+            }
+            if (Time.unscaledTime - _talkStartedAt < NpcifySpeechAudio.MinHoldSeconds)
+            {
+                character.CancelListening();
+                return;
+            }
+            // TalkAsync gets the result or the error.
+            _ = character.StopListeningAsync();
         }
 
         private void Advance()
@@ -322,17 +408,31 @@ namespace NpcifyDemo
             }
         }
 
-        private void EnterWaiting()
+        private void EnterWaiting(string sentMessage = null)
         {
             _phase = Phase.Waiting;
+            _sentMessage = sentMessage;
             view.SetChoices(Array.Empty<string>());
-            view.SetReplyInteractable(false);
+            SetReplyEnabled(false);
             view.SetHint("Esc  Leave");
+        }
+
+        private void EnterListening()
+        {
+            _phase = Phase.Listening;
+            view.SetChoices(Array.Empty<string>());
+            SetReplyEnabled(false);
+            view.SetHint("Release V  Send    Esc  Leave");
         }
 
         private void EnterSpeaking(StagingResultPayload staging)
         {
             _staging = staging;
+            if (_phase == Phase.Listening)
+            {
+                // The player skipped this reply and speaks already.
+                return;
+            }
             _phase = Phase.Speaking;
             view.SetHint("Space  Skip    Esc  Leave");
             if (!_active.Character.Speech.Speaking)
@@ -363,13 +463,22 @@ namespace NpcifyDemo
                 _choiceLabels.Add(LeaveLabel);
             }
             view.SetChoices(_choiceLabels);
-            view.SetReplyInteractable(!_ending);
-            view.SetHint(_active.AllowCustomReply ? "1-9  Choose    Tab  Type    Esc  Leave" : "1-9  Choose    Esc  Leave");
+            SetReplyEnabled(!_ending);
+            view.SetHint("1-9  Choose" +
+                (_active.AllowCustomReply ? "    Tab  Type" : string.Empty) +
+                (_active.AllowVoiceReply ? "    Hold V  Talk" : string.Empty) +
+                "    Esc  Leave");
+        }
+
+        private void SetReplyEnabled(bool enabled)
+        {
+            _replyEnabled = enabled;
+            view.SetReplyInteractable(enabled);
         }
 
         private void ShowError(NpcifyNpc npc, Exception ex, string retryMessage)
         {
-            if (npc != _active)
+            if (npc != _active || _phase == Phase.Listening)
             {
                 return;
             }
@@ -381,7 +490,26 @@ namespace NpcifyDemo
             _choiceLabels.Add(RetryLabel);
             _choiceLabels.Add(LeaveLabel);
             view.SetChoices(_choiceLabels);
-            view.SetReplyInteractable(false);
+            SetReplyEnabled(false);
+        }
+
+        private static string StatusText(string text)
+        {
+            var dots = new string('.', 1 + (int)(Time.time * 2.5f) % 3);
+            return $"<i><color=#B9BECB>{text}{dots}</color></i>";
+        }
+
+        private static string ListeningText(NpcifyListeningState state)
+        {
+            switch (state)
+            {
+                case NpcifyListeningState.Listening:
+                    return "Listening";
+                case NpcifyListeningState.Recognizing:
+                    return "Recognizing";
+                default:
+                    return "Starting the microphone";
+            }
         }
 
         private string CurrentBlockText()

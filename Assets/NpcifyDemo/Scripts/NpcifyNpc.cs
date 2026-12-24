@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Npcify.Sdk.Api;
 using Npcify.Sdk.Models;
 using Npcify.Sdk.Sight;
+using Npcify.Sdk.Speech;
 using Npcify.Sdk.Unity;
 using UnityEngine;
 using UniVRM10;
@@ -54,6 +55,8 @@ namespace NpcifyDemo
         public string StatusMessage { get; private set; } = "Loading…";
         public string DisplayName { get; private set; }
         public bool AllowCustomReply { get; private set; }
+        /// <summary>The player can speak a reply: the owner of the character turned voice input on (STT tab).</summary>
+        public bool AllowVoiceReply => NpcifyInputModes.Contains(_character.InputModes, NpcifyInputMode.Voice);
         public NpcifyCharacter Character => _character;
         public bool IsReady => State == NpcLoadState.Ready;
 
@@ -187,6 +190,7 @@ namespace NpcifyDemo
             if (_character != null)
             {
                 _character.StopSight();
+                _character.CancelListening();
                 _character.StopSpeaking();
             }
             FaceTowards(null);

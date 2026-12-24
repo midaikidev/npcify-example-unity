@@ -10,7 +10,7 @@ A small third-person game made with Unity 6. Two AI characters made with
 
 Walk to an NPC, press **E** and talk. The dialogue box works like a classic RPG:
 typewriter text with voice and lip-sync, numbered reply choices, and (for the
-online NPC) a free-text reply.
+online NPC) a free-text reply or your own voice.
 
 ![The level at the start](Docs/01-scene.jpg)
 
@@ -46,6 +46,7 @@ The `.env` file is in `.gitignore`. Do not commit your key.
 | Choose a reply | **1**–**9** or click |
 | Skip the current line | Space or click the dialogue box |
 | Type your own reply (online NPC) | Tab, then Enter |
+| Speak your own reply (online NPC) | Hold **V** while you speak |
 | Leave the conversation | Esc or **×** |
 
 ## How it works
@@ -72,6 +73,14 @@ typewriter text) and writes the face blend shapes of the VRM model.
 - **Online NPC.** The game downloads the VRM model and the animations through
   the API, then `CreateConversationAsync()` and `ReplyAsync()` request each
   reply from the API.
+- **Voice input.** When the owner of the online character turns voice input on
+  in its STT tab, the player can hold **V** and speak while the reply choices
+  show. The game calls `StartListening` at the press and `StopListeningAsync`
+  at the release. The SDK streams the microphone to the server while the player
+  speaks, so the text comes soon after the release, and the game sends it like a
+  typed reply. A press shorter than 0.3 s sends nothing. The owner pays each
+  recognition. The operating system can ask for the microphone at the first
+  press.
 - **Live motion.** When the owner of the online character turns **Live
   motion** on, the server generates the body motion of each reply and the SDK
   plays it over the idle VRMA on the UniVRM control rig. The game calls
